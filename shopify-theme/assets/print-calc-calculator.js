@@ -4,7 +4,7 @@
 // unchanged assembly/primer add-ons.
 // ============================================================
 
-import { getMaterial } from './print-calc-config.js?v=26764f8439';
+import { getMaterial } from './print-calc-config.js?v=57a76c22fd';
 import {
   formulaPartPrice, quantityLineTotal, labourFee, discountEligible,
   multiPartDiscount as multiPartDiscount_,
