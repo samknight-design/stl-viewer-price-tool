@@ -65,24 +65,24 @@
       "md5": "a6d4e977e7cc437ecbb6a6284aec2bac"
     },
     "print-calc-calculator.js": {
-      "sha256_10": "82aff8a7b6",
-      "md5": "50c9b364c579b86f7e540687106056d8"
+      "sha256_10": "9d0dca18dc",
+      "md5": "1aea23d1809e34944cfdd92f05c1b2c6"
     },
     "print-calc-config.js": {
-      "sha256_10": "8b83993b5b",
-      "md5": "5bf051cb6d50c03ba1a6dd0ef54f182b"
+      "sha256_10": "26764f8439",
+      "md5": "4f31f0b05df8a55ce191ff4801cdf774"
     },
     "print-calc-icons.js": {
       "sha256_10": "ee665e071a",
       "md5": "7646a12fc83bc1f362dce7d7e1ce853c"
     },
     "print-calc-main.js": {
-      "sha256_10": "774fb5c35a",
-      "md5": "7f2b7d4eec00653dda5b340259ee1210"
+      "sha256_10": "2fd963dcb4",
+      "md5": "be5f94d127d4eca234375af9fb556b4e"
     },
     "print-calc-pricing-formula.js": {
-      "sha256_10": "1f57266a37",
-      "md5": "779a456a827e9ff0358f1be575520b99"
+      "sha256_10": "317a9d0c13",
+      "md5": "c80dd47eda484a46603fd54ac11126de"
     },
     "print-calc-stl-parser.js": {
       "sha256_10": "af51be9c13",
@@ -105,6 +105,6 @@
       "md5": "2d6adc3c423e8f4e0e207dbbcc39d0a9"
     }
   },
-  "rewrites": 0,
-  "generatedAt": "2026-11-20T14:46:44.541Z"
+  "rewrites": 3,
+  "generatedAt": "2026-12-07T13:52:30.394Z"
 }

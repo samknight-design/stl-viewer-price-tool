@@ -39,6 +39,19 @@
 
 export const FORMULA_VERSION = 2;
 
+/** The volume points the owner can push up or down, roughly half an octave
+ *  apart from a tiny gem to a big terrain piece. Fixed, like the frequency
+ *  bands on a graphic equaliser: the owner moves the sliders, not the bands.
+ *  Changing this list changes what saved settings mean — don't, without a
+ *  migration. */
+export const TUNE_BAND_ML = Object.freeze([
+  0.1, 0.15, 0.25, 0.4, 0.6, 1, 1.5, 2.5, 4, 6, 10, 15, 25, 40, 60, 100, 150, 200,
+]);
+
+/** A fresh flat band set. A factory, not a shared constant: resin and FDM
+ *  each need their own, and a shared array would have them edit each other. */
+const flatBands = () => TUNE_BAND_ML.map((ml) => ({ ml, pct: 0 }));
+
 export const FORMULA_DEFAULTS = Object.freeze({
   version: 2,
   order: { roundTo: 0.5, minimumOrderTotal: 5, customQuoteThreshold: 150 },
@@ -54,6 +67,7 @@ export const FORMULA_DEFAULTS = Object.freeze({
     supports: { extraVolumePct: 22.5, extraVolumeMl: 2.5, extraSizePct: 8, handlingFee: 0 },
     materials: [{ id: 'abs-like', name: 'ABS-like resin', modifierPct: 0 }],
     labour: { perPart: 0, smallPartFee: 0, smallPartMaxMl: 2 },
+    tune: { enabled: true, bands: flatBands() },
     buildPlate: { x: 211.68, y: 118.37, z: 220, marginPct: 20 },
   },
   fdm: {
@@ -68,6 +82,7 @@ export const FORMULA_DEFAULTS = Object.freeze({
     infillPct: 8,
     materials: [{ id: 'matte-pla', name: 'Matte PLA', modifierPct: 0, gPerMl: 1.24, finish: 'matte' }],
     labour: { perPart: 0, smallPartFee: 0, smallPartMaxMl: 5 },
+    tune: { enabled: true, bands: flatBands() },
     colours: [
       { id: 'white', name: 'White', hex: '#f2f2ee', surchargePct: 0, finish: 'solid' },
       { id: 'black', name: 'Black', hex: '#1c1c1c', surchargePct: 0, finish: 'solid' },
@@ -181,6 +196,58 @@ export function filamentGrams(volumeMl, areaMm2, formula, material) {
   return ml * density;
 }
 
+/**
+ * A part's fine-tuning multiplier: the owner's +/-% at that volume.
+ *
+ * The formula above has four knobs per method, and they are all global — drop
+ * the rate to make small parts cheaper and big ones fall with them, bend the
+ * curve and the whole shape moves. These bands are the local control: a
+ * boost or cut at one volume that leaves the rest alone, read off a curve
+ * interpolated between the points.
+ *
+ * Interpolated in LOG volume, because the bands are spaced that way: halfway
+ * between the 1 mL and 4 mL sliders is 2 mL, not 2.5 mL. That matches how the
+ * sliders look on screen, which is how the owner reasons about them.
+ *
+ * Indexed on the part's own volume — the number shown in the calculator — not
+ * resin's support-inflated volume, so "the 5 mL slider" means the part the
+ * owner sees as 5 mL.
+ *
+ * Outside the end bands the end value holds, rather than extrapolating: a
+ * runaway slope off the end of the range could take a huge part to nothing.
+ * All bands at 0 is exactly the untuned price, which is why settings saved
+ * before this existed keep their prices.
+ */
+export function tuneMultiplier(volumeMl, tune) {
+  if (!tune || tune.enabled === false) return 1;
+  const bands = tune.bands;
+  if (!Array.isArray(bands) || bands.length === 0) return 1;
+  if (!Number.isFinite(volumeMl) || volumeMl <= 0) return 1;
+  return 1 + tunePctAt(volumeMl, bands) / 100;
+}
+
+/** The interpolated +/-% at a volume. Exported for the admin page's curve. */
+export function tunePctAt(volumeMl, bands) {
+  const last = bands.length - 1;
+  if (volumeMl <= bands[0].ml) return clampPct(bands[0].pct);
+  if (volumeMl >= bands[last].ml) return clampPct(bands[last].pct);
+  for (let i = 0; i < last; i++) {
+    const a = bands[i];
+    const b = bands[i + 1];
+    if (volumeMl >= a.ml && volumeMl <= b.ml) {
+      const t = (Math.log(volumeMl) - Math.log(a.ml)) / (Math.log(b.ml) - Math.log(a.ml));
+      return clampPct(a.pct + t * (b.pct - a.pct));
+    }
+  }
+  return clampPct(bands[last].pct);
+}
+
+/** A saved value out of range must not be able to zero or explode a price. */
+function clampPct(pct) {
+  if (!Number.isFinite(pct)) return 0;
+  return Math.min(Math.max(pct, -90), 500);
+}
+
 /** One term of the formula: price × (amount ÷ reference) ^ curve. */
 function curveTerm(t, amount, ref) {
   if (!(amount > 0) || !(ref > 0)) return 0;
@@ -224,13 +291,18 @@ export function formulaPartPrice(part, formula) {
       + curveTerm(r.size, pricedLongestMm, r.size.refMm)
       + (presupported ? 0 : s.handlingFee);
   }
-  const adjusted = raw * (1 + m.adjustPct / 100) * (1 + (material?.modifierPct ?? 0) / 100);
+  const tunePct = m.tune && m.tune.enabled !== false && Array.isArray(m.tune.bands) && m.tune.bands.length
+    ? tunePctAt(volumeMl > 0 ? volumeMl : 0.0001, m.tune.bands)
+    : 0;
+  const adjusted = raw * (1 + m.adjustPct / 100) * (1 + (material?.modifierPct ?? 0) / 100)
+    * tuneMultiplier(volumeMl, m.tune);
   if (!Number.isFinite(adjusted)) return null;
   const price = roundUpTo(Math.max(adjusted, m.minPrice), formula.order.roundTo);
   return {
     price,
     raw,
     minApplied: adjusted < m.minPrice,
+    tunePct,
     materialId: material?.id,
     materialName: material?.name ?? (isPla ? 'PLA' : 'Resin'),
     modifierPct: material?.modifierPct ?? 0,

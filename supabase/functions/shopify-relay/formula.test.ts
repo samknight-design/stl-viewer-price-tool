@@ -209,3 +209,164 @@ Deno.test("formula: labour — 100 tiny parts can't ride a big multi-part discou
   const bMid = Array.from({ length: 12 }, () => ({ status: "ready", settings: { quantity: 1 }, cost: browserCalc.calcItemCost(mid, { quantity: 1, presupported: true }, browserConfig, "resin") }));
   assertEquals(browserCalc.calcGroupCost(bMid, {}, browserConfig).groupTotal, g.groupTotal);
 });
+
+// ---- Volume fine-tuning bands -----------------------------------------
+//
+// The owner's problem these solve: every other knob is global, so making
+// small parts cheaper drags big ones down with them. These let one volume
+// move without the rest following.
+
+import { TUNE_BAND_ML, tunePctAt, tuneMultiplier } from "./formula.ts";
+
+const resinPart = (volumeMl: number) => ({
+  volumeMl,
+  dimensions: { x: 25, y: 25, z: 38 },
+  presupported: true,
+  method: "resin" as const,
+});
+
+/** Bands where `pct` is decided per band volume. */
+const bandsBy = (fn: (ml: number) => number) => TUNE_BAND_ML.map((ml) => ({ ml, pct: fn(ml) }));
+
+Deno.test("tune: flat bands are an exact no-op", () => {
+  const flat = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands: bandsBy(() => 0) } } });
+  for (const ml of [0.05, 0.5, 2, 7.5, 30, 120, 500]) {
+    assertEquals(
+      formulaPartPrice(resinPart(ml), flat)?.price,
+      formulaPartPrice(resinPart(ml), FORMULA_DEFAULTS)?.price,
+      `${ml} mL`,
+    );
+  }
+});
+
+Deno.test("tune: settings saved before bands existed keep their prices", () => {
+  // The whole point of defaulting to flat: an owner who never opens the new
+  // screen must not wake up to different prices.
+  const old = mergeFormula({ version: 2, resin: { startingCharge: -1.69 } });
+  for (const ml of [0.5, 5, 50]) {
+    assertEquals(
+      formulaPartPrice(resinPart(ml), old)?.price,
+      formulaPartPrice(resinPart(ml), FORMULA_DEFAULTS)?.price,
+      `${ml} mL`,
+    );
+  }
+});
+
+Deno.test("tune: cutting small parts leaves big parts exactly where they were", () => {
+  // This is the complaint, as a test. Everything at or below 2.5 mL drops
+  // 30%; from 6 mL up nothing moves at all.
+  const f = mergeFormula({
+    version: 2,
+    resin: { tune: { enabled: true, bands: bandsBy((ml) => (ml <= 2.5 ? -30 : ml <= 4 ? -15 : 0)) } },
+  });
+  const base = (ml: number) => formulaPartPrice(resinPart(ml), FORMULA_DEFAULTS)!.price;
+  const tuned = (ml: number) => formulaPartPrice(resinPart(ml), f)!.price;
+
+  // Only above the minimum price — see the next test for below it.
+  for (const ml of [2, 2.5, 3]) {
+    assertEquals(tuned(ml) < base(ml), true, `${ml} mL should have dropped`);
+  }
+  for (const ml of [6, 25, 100]) {
+    assertEquals(tuned(ml), base(ml), `${ml} mL must not move`);
+  }
+});
+
+Deno.test("tune: interpolates on the log midpoint between two bands", () => {
+  // Bands sit half an octave apart, so the midpoint between 1 and 4 is 2,
+  // not 2.5 — that is what the sliders look like on screen.
+  const bands = TUNE_BAND_ML.map((ml) => ({ ml, pct: ml <= 1 ? 0 : ml >= 4 ? 40 : 0 }));
+  // Only the 1 and 4 mL anchors matter here; clear the ones between.
+  const twoPoint = bands.map((b) => (b.ml > 1 && b.ml < 4 ? { ...b, pct: NaN } : b))
+    .filter((b) => !Number.isNaN(b.pct));
+  assertEquals(Math.round(tunePctAt(2, twoPoint)), 20);
+  assertEquals(tunePctAt(1, twoPoint), 0);
+  assertEquals(tunePctAt(4, twoPoint), 40);
+});
+
+Deno.test("tune: the end bands hold rather than extrapolating off the scale", () => {
+  const bands = bandsBy((ml) => (ml <= 0.1 ? -20 : ml >= 200 ? 25 : 0));
+  // A speck far below the first band, and a monster far above the last.
+  assertEquals(tunePctAt(0.0001, bands), -20);
+  assertEquals(tunePctAt(100000, bands), 25);
+});
+
+Deno.test("tune: a wild saved value cannot zero or explode a price", () => {
+  const silly = [{ ml: 1, pct: -9999 }, { ml: 100, pct: 1e9 }];
+  assertEquals(tunePctAt(1, silly), -90);
+  assertEquals(tunePctAt(100, silly), 500);
+  // And nothing non-finite leaks through.
+  assertEquals(Number.isFinite(tuneMultiplier(5, { enabled: true, bands: silly })), true);
+});
+
+Deno.test("tune: disabling the bands bypasses them, like an EQ bypass", () => {
+  const bands = bandsBy(() => -50);
+  const on = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands } } });
+  const off = mergeFormula({ version: 2, resin: { tune: { enabled: false, bands } } });
+  assertEquals(formulaPartPrice(resinPart(5), off)?.price, formulaPartPrice(resinPart(5), FORMULA_DEFAULTS)?.price);
+  assertEquals(formulaPartPrice(resinPart(5), on)!.price < formulaPartPrice(resinPart(5), FORMULA_DEFAULTS)!.price, true);
+});
+
+Deno.test("tune: resin and FDM bands are independent", () => {
+  const f = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands: bandsBy(() => -40) } } });
+  // FDM was not touched, so its bands must still be flat.
+  assertEquals(f.fdm.tune.bands.every((b) => b.pct === 0), true);
+  const pla = { volumeMl: 20, dimensions: { x: 40, y: 40, z: 40 }, areaMm2: 9000, method: "pla" as const };
+  assertEquals(formulaPartPrice(pla, f)?.price, formulaPartPrice(pla, FORMULA_DEFAULTS)?.price);
+});
+
+Deno.test("tune: browser and server agree on tuned prices", () => {
+  // The parity that matters: a tuned curve must price the same on the
+  // customer's screen and in the relay that re-prices the order.
+  const shapes = [
+    bandsBy(() => 0),
+    bandsBy((ml) => (ml <= 2.5 ? -30 : 0)),
+    bandsBy((ml) => (ml >= 25 ? 35 : 0)),
+    bandsBy((ml) => (ml >= 1 && ml <= 15 ? 12.5 : -5)),
+    bandsBy((ml) => Math.round(Math.sin(Math.log(ml)) * 25)),
+  ];
+  for (const bands of shapes) {
+    for (const enabled of [true, false]) {
+      const saved = {
+        version: 2,
+        resin: { tune: { enabled, bands } },
+        fdm: { tune: { enabled, bands } },
+      };
+      const mine = mergeFormula(saved);
+      const theirs = browserFormula.mergeFormula(saved);
+      assertEquals(mine, theirs);
+      for (const ml of [0.05, 0.3, 1, 2.5, 9, 30, 90, 400]) {
+        assertEquals(
+          formulaPartPrice(resinPart(ml), mine)?.price,
+          browserFormula.formulaPartPrice(resinPart(ml), theirs)?.price,
+          `resin ${ml} mL`,
+        );
+        const pla = { volumeMl: ml, dimensions: { x: 30, y: 30, z: 30 }, areaMm2: 5400, method: "pla" as const };
+        assertEquals(
+          formulaPartPrice(pla, mine)?.price,
+          browserFormula.formulaPartPrice(pla, theirs)?.price,
+          `pla ${ml} mL`,
+        );
+      }
+    }
+  }
+});
+
+Deno.test("tune: the band list is the same on both sides", () => {
+  // The sliders mean nothing if the two engines disagree about where they sit.
+  assertEquals([...TUNE_BAND_ML], [...browserFormula.TUNE_BAND_ML]);
+});
+
+Deno.test("tune: the minimum price still wins over a cut", () => {
+  // Worth knowing before reaching for the sliders: with minPrice £3 and the
+  // default curve, everything under about 2 mL already sits on the floor, so
+  // a cut there changes nothing. Small parts get cheaper by moving the
+  // minimum, not by moving a band.
+  const f = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands: bandsBy(() => -50) } } });
+  for (const ml of [0.5, 1, 1.5]) {
+    assertEquals(formulaPartPrice(resinPart(ml), FORMULA_DEFAULTS)?.minApplied, true, `${ml} mL baseline`);
+    assertEquals(formulaPartPrice(resinPart(ml), f)?.price, FORMULA_DEFAULTS.resin.minPrice, `${ml} mL`);
+  }
+  // A boost is free to lift a part off the floor, though.
+  const up = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands: bandsBy(() => 200) } } });
+  assertEquals(formulaPartPrice(resinPart(1), up)!.price > FORMULA_DEFAULTS.resin.minPrice, true);
+});

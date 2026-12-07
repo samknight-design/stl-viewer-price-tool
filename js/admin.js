@@ -20,8 +20,8 @@
 
 import {
   FORMULA_DEFAULTS, mergeFormula, formulaPartPrice, findMaterial, quantityLineTotal, applyFormula,
-  labourFee, FINISHES, swatchBackground,
-} from './pricing-formula.js?v=4';
+  labourFee, FINISHES, swatchBackground, TUNE_BAND_ML,
+} from './pricing-formula.js?v=5';
 import { RELAY_BASE_URL, DEFAULT_CONFIG } from './config.js?v=15';
 import { calcItemCost, calcGroupCost, calcOrderTotal } from './calculator.js?v=16';
 
@@ -258,6 +258,7 @@ const SECTIONS = [
     fields: [T('fdm.enabled', 'Offer FDM printing'), X('fdm.label', 'Name'), X('fdm.description', 'Help text', true)],
   }] },
 
+  { id: 'tuning', title: 'Fine tuning', prefixes: ['resin.tune', 'fdm.tune'], cards: [] },
   { id: 'materials', title: 'Materials & colours', prefixes: ['resin.materials', 'fdm.materials', 'fdm.colours'], cards: [] },
   { id: 'discounts', title: 'Discounts', prefixes: ['discounts'], cards: [{
     title: 'Extra copies',
@@ -389,11 +390,162 @@ function cardHTML(c) {
 function renderPanel() {
   const s = SECTIONS.find((x) => x.id === section);
   let html = s.cards.map(cardHTML).join('');
+  if (s.id === 'tuning') html = tuningHTML();
   if (s.id === 'materials') html = materialsHTML();
   if (s.id === 'discounts') html += multiPartHTML();
   if (s.id === 'finishing') html += primerHTML();
   if (s.id === 'backup') html = backupHTML();
   $('panel').innerHTML = html;
+}
+
+// ---- Fine tuning: the volume equaliser ---------------------------------
+//
+// Every other price control is global: drop the rate and small AND big parts
+// fall together, bend the curve and the whole shape moves. These bands are
+// the local control — a boost or cut at one volume that leaves the rest
+// alone — which is the thing the owner could not do before.
+//
+// Modelled on a graphic equaliser deliberately: fixed points along a log
+// scale, a slider at each, flat meaning "unchanged", and a bypass. Each
+// slider is a +/-% on the formula price at that volume, so all of them at
+// zero reproduces today's prices exactly.
+
+let tuneMethod = 'resin';   // which method's bands are on screen
+
+/** A stand-in part at a band's volume, so each slider can show a real price.
+ *  Indicative, not a quote: real parts vary in shape, and resin also prices
+ *  on the longest side. Proportions come from real DM Stash minis — a 3.5 ml
+ *  mini measures about 25 x 25 x 38. */
+function bandPart(ml, method) {
+  const mm3 = ml * 1000;
+  const longest = 2.2 * Math.cbrt(mm3);
+  const p = {
+    volumeMl: ml,
+    dimensions: { x: longest * 0.6, y: longest * 0.65, z: longest },
+    presupported: true,
+    method,
+  };
+  // A compact solid's surface area, nudged up for the detail a mini carries.
+  if (method === 'pla') p.areaMm2 = 6 * Math.pow(mm3, 2 / 3) * 1.8;
+  return p;
+}
+
+const bandPrice = (ml, method, formula) => formulaPartPrice(bandPart(ml, method), formula)?.price ?? null;
+
+/** The same formula with this method's bands flattened — the "before" price
+ *  each slider is moving away from. */
+function flatDraft(method) {
+  const f = clone(draft);
+  (method === 'pla' ? f.fdm : f.resin).tune.bands = TUNE_BAND_ML.map((ml) => ({ ml, pct: 0 }));
+  return f;
+}
+
+/** Where the tuned price stops rising with volume. A dip means a customer can
+ *  scale a model UP and pay LESS — and because the relay re-prices with the
+ *  same curve, nothing would flag it as wrong. */
+function findDips(method, formula) {
+  const dips = [];
+  let prev = null;
+  for (const ml of TUNE_BAND_ML) {
+    const price = bandPrice(ml, method, formula);
+    if (prev !== null && price !== null && price < prev.price - 0.001) {
+      dips.push({ from: prev.ml, to: ml, fromPrice: prev.price, toPrice: price });
+    }
+    if (price !== null) prev = { ml, price };
+  }
+  return dips;
+}
+
+/** Raise only the bands that dip, until the price stops falling. Bands that
+ *  are already fine keep exactly the value the owner set — this never tidies
+ *  the rest of the curve behind their back. */
+function smoothDips() {
+  const m = tuneMethod === 'pla' ? draft.fdm : draft.resin;
+  const flat = flatDraft(tuneMethod);
+  const base = TUNE_BAND_ML.map((ml) => bandPrice(ml, tuneMethod, flat) ?? 0);
+  let prev = -Infinity;
+  m.tune.bands.forEach((b, i) => {
+    const priced = base[i] * (1 + b.pct / 100);
+    if (priced < prev && base[i] > 0) {
+      b.pct = Math.round(((prev / base[i]) - 1) * 1000) / 10;
+      prev = base[i] * (1 + b.pct / 100);
+    } else {
+      prev = priced;
+    }
+  });
+  changed();
+  renderPanel();
+}
+
+/** The smallest band whose untuned price clears the minimum, for the note
+ *  explaining why cutting bands below it does nothing. */
+function smallestAboveMin(method) {
+  const flat = flatDraft(method);
+  for (const ml of TUNE_BAND_ML) {
+    const r = formulaPartPrice(bandPart(ml, method), flat);
+    if (r && !r.minApplied) return ml + ' ml';
+  }
+  return 'that size';
+}
+
+function tuningHTML() {
+  const isPla = tuneMethod === 'pla';
+  const m = isPla ? draft.fdm : draft.resin;
+  const label = esc(m.label || (isPla ? 'FDM' : 'Resin'));
+  const bands = m.tune.bands;
+  const savedBands = (isPla ? saved.fdm : saved.resin).tune.bands;
+  const dips = m.tune.enabled ? findDips(tuneMethod, draft) : [];
+  const anyMoved = bands.some((b) => b.pct !== 0);
+  const flat = flatDraft(tuneMethod);
+
+  const columns = bands.map((b, i) => {
+    const was = bandPrice(b.ml, tuneMethod, flat);
+    const now = bandPrice(b.ml, tuneMethod, draft);
+    const moved = b.pct !== (savedBands[i] ? savedBands[i].pct : 0);
+    const mlLabel = b.ml < 1 ? String(b.ml).replace('0.', '.') : String(b.ml);
+    return '<div class="eq-band' + (moved ? ' moved' : '') + '" data-band="' + i + '">'
+      + '<span class="eq-pct">' + (b.pct > 0 ? '+' : '') + b.pct + '</span>'
+      + '<input type="range" class="eq-slider" data-band-input min="-60" max="60" step="1" value="' + b.pct
+      + '" aria-label="' + esc(mlLabel) + ' millilitres, ' + b.pct + ' percent">'
+      + '<span class="eq-ml">' + esc(mlLabel) + '</span>'
+      + '<span class="eq-price' + (now !== was ? ' shifted' : '') + '">' + (now == null ? '—' : money(now)) + '</span>'
+      + '</div>';
+  }).join('');
+
+  const warn = dips.length
+    ? '<div class="eq-warn"><strong>Price stops rising '
+      + (dips.length === 1 ? 'in one place' : 'in ' + dips.length + ' places') + '.</strong> '
+      + dips.slice(0, 3).map((d) => d.from + '–' + d.to + ' ml falls from ' + money(d.fromPrice) + ' to ' + money(d.toPrice)).join('; ')
+      + '. A customer could scale a model up and pay less, and the relay prices it the same way, so nothing '
+      + 'would flag it. <button type="button" class="btn small" data-tune-smooth>Raise just those bands</button></div>'
+    : '';
+
+  const minNote = m.minPrice > 0
+    ? '<p class="eq-note">Parts under about ' + esc(smallestAboveMin(tuneMethod)) + ' already sit on the '
+      + money(m.minPrice) + ' minimum, so cutting those bands will not lower them — change the minimum price instead.</p>'
+    : '';
+
+  return '<section class="card">'
+    + '<div class="card-head"><h2>Fine tuning by volume</h2></div>'
+    + '<p class="intro">Every other control moves all your prices at once, which is why making small parts '
+    + 'cheaper drags the big ones down too. These sliders push one volume up or down and leave the rest alone. '
+    + 'Flat is today\'s price — nothing changes until you move something.</p>'
+    + '<div class="eq-toolbar">'
+    + '<div class="eq-methods" role="group" aria-label="Which method to tune">'
+    + '<button type="button" class="btn small' + (isPla ? ' quiet' : '') + '" data-tune-method="resin">' + esc(draft.resin.label || 'Resin') + '</button>'
+    + '<button type="button" class="btn small' + (isPla ? '' : ' quiet') + '" data-tune-method="pla">' + esc(draft.fdm.label || 'FDM') + '</button>'
+    + '</div>'
+    + '<label class="toggle"><input type="checkbox" data-tune-enabled ' + (m.tune.enabled ? 'checked' : '') + '> Bands on</label>'
+    + '<button type="button" class="btn quiet small" data-tune-flatten' + (anyMoved ? '' : ' disabled') + '>Flatten ' + label + '</button>'
+    + '</div>'
+    + '<div class="eq' + (m.tune.enabled ? '' : ' bypassed') + '">'
+    + '<div class="eq-axis"><span>+60%</span><span class="eq-zero">0</span><span>−60%</span></div>'
+    + '<div class="eq-bands">' + columns + '</div>'
+    + '</div>'
+    + '<p class="eq-foot">Volume in ml along the bottom; the price under each is what a typical part that size '
+    + 'would cost. Between two sliders the tool blends them, so the curve stays smooth.</p>'
+    + warn + minNote
+    + '</section>';
 }
 
 // ---- Editable lists ---------------------------------------------------
@@ -676,6 +828,26 @@ function refreshField(row) {
 
 $('panel').addEventListener('input', (e) => {
   const t = e.target;
+  if (t.dataset.bandInput !== undefined) {
+    const i = +t.closest('[data-band]').dataset.band;
+    const m = tuneMethod === 'pla' ? draft.fdm : draft.resin;
+    const v = Number(t.value);
+    if (!Number.isFinite(v)) return;
+    m.tune.bands[i].pct = v;
+    changed();
+    renderPanel();
+    // The re-render replaces the slider mid-drag, so hand focus back to
+    // its replacement or a keyboard adjustment stops after one step.
+    const again = document.querySelector('[data-band="' + i + '"] [data-band-input]');
+    if (again) again.focus();
+    return;
+  }
+  if (t.dataset.tuneEnabled !== undefined) {
+    (tuneMethod === 'pla' ? draft.fdm : draft.resin).tune.enabled = t.checked;
+    changed();
+    renderPanel();
+    return;
+  }
   const row = t.closest('.field[data-path]');
   if (row) {
     const path = row.dataset.path;
@@ -721,6 +893,15 @@ $('panel').addEventListener('change', (e) => {
 });
 
 $('panel').addEventListener('click', (e) => {
+  const tuneBtn = e.target.closest('[data-tune-method]');
+  if (tuneBtn) { tuneMethod = tuneBtn.dataset.tuneMethod; renderPanel(); return; }
+  if (e.target.closest('[data-tune-smooth]')) { smoothDips(); return; }
+  if (e.target.closest('[data-tune-flatten]')) {
+    (tuneMethod === 'pla' ? draft.fdm : draft.resin).tune.bands.forEach((b) => { b.pct = 0; });
+    changed();
+    renderPanel();
+    return;
+  }
   const b = e.target.closest('button');
   if (!b) return;
   const d = b.dataset;

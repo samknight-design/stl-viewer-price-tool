@@ -146,6 +146,34 @@
     .history li { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-top: 1px solid var(--line); }
     .history { list-style: none; margin: 0; padding: 0; }
     @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+    /* ---- Fine tuning equaliser ---- */
+    .eq-toolbar { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+    .eq-methods { display: flex; gap: 6px; }
+    .eq { display: flex; gap: 10px; padding: 14px 4px 4px; background: var(--sunk, #f4f2ee);
+          border: 1px solid var(--line, #ddd9d2); border-radius: 10px; }
+    .eq.bypassed { opacity: .45; }
+    /* Height and offset track the slider exactly (150px tall, starting below
+       the percentage label), so +60/0/-60 line up with the thumb positions. */
+    .eq-axis { display: flex; flex-direction: column; justify-content: space-between; align-items: flex-end;
+               font-size: 11px; color: var(--muted, #776f64); height: 150px; margin-top: 22px; }
+    .eq-zero { font-weight: 600; }
+    .eq-bands { display: flex; gap: 2px; flex: 1; overflow-x: auto; padding-bottom: 4px; }
+    .eq-band { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 38px; flex: 1; }
+    .eq-pct { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted, #776f64); min-height: 14px; }
+    .eq-band.moved .eq-pct { color: var(--accent, #b4541f); font-weight: 600; }
+    /* Vertical range input: writing-mode is the standard way, the WebKit
+       appearance is the old one, kept for older Safari. */
+    .eq-slider { writing-mode: vertical-rl; direction: rtl; -webkit-appearance: slider-vertical;
+                 width: 22px; height: 150px; accent-color: var(--accent, #b4541f); cursor: ns-resize; }
+    .eq-ml { font-size: 11px; font-variant-numeric: tabular-nums; color: var(--muted, #776f64); }
+    .eq-price { font-size: 11px; font-variant-numeric: tabular-nums; }
+    .eq-price.shifted { color: var(--accent, #b4541f); font-weight: 600; }
+    .eq-foot, .eq-note { font-size: 12px; color: var(--muted, #776f64); margin: 10px 0 0; }
+    .eq-warn { margin-top: 14px; padding: 12px 14px; border-radius: 8px; font-size: 13px; line-height: 1.5;
+               background: #fdf3e3; border: 1px solid #e8c88a; }
+    .eq-warn .btn { margin-left: 8px; }
+    @media (max-width: 700px) { .eq-band { min-width: 34px; } .eq-slider { height: 120px; } }
   </style>
 </head>
 <body>
@@ -179,6 +207,6 @@
   </div>
 </div>
 
-<script type="module" src="js/admin.js?v=20"></script>
+<script type="module" src="js/admin.js?v=21"></script>
 </body>
 </html>
