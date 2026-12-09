@@ -42,10 +42,18 @@ export const FORMULA_VERSION = 2;
 /** The volume points the owner can push up or down, roughly half an octave
  *  apart from a tiny gem to a big terrain piece. Fixed, like the frequency
  *  bands on a graphic equaliser: the owner moves the sliders, not the bands.
- *  Changing this list changes what saved settings mean — don't, without a
- *  migration. */
+ *
+ *  Roughly one per doubling, which is coarse enough to shape a curve without
+ *  18 sliders to drag. 300 ml is pinned rather than interpolated because it
+ *  is a size actually printed here. Above the last band the last value holds,
+ *  so a 1200 ml print prices on the 800 band.
+ *
+ *  Changing this list changes what saved settings mean. It was widened on
+ *  2026-12-09, which was free only because nothing had saved a tuned curve
+ *  yet — do it again and the saved percentages need remapping onto the new
+ *  volumes first. */
 export const TUNE_BAND_ML = Object.freeze([
-  0.1, 0.15, 0.25, 0.4, 0.6, 1, 1.5, 2.5, 4, 6, 10, 15, 25, 40, 60, 100, 150, 200,
+  0.05, 0.1, 0.2, 0.4, 0.8, 1.5, 3, 6, 12, 25, 50, 100, 175, 300, 500, 800,
 ]);
 
 /** A fresh flat band set. A factory, not a shared constant: resin and FDM
@@ -160,7 +168,10 @@ function migrateV1(saved) {
  * empty material or colour list is not, and falls back).
  */
 export function mergeFormula(saved, defaults = FORMULA_DEFAULTS) {
-  return mergeNode(migrateV1(saved), defaults, '');
+  const out = mergeNode(migrateV1(saved), defaults, '');
+  out.resin.tune = migrateBands(out.resin.tune);
+  out.fdm.tune = migrateBands(out.fdm.tune);
+  return out;
 }
 
 const MAY_BE_EMPTY = new Set(['discounts.multiPart']);
@@ -180,6 +191,31 @@ function mergeNode(saved, defaults, path) {
       : (typeof s === typeof v && (typeof v !== 'number' || Number.isFinite(s)) ? s : v);
   }
   return out;
+}
+
+/**
+ * Resample a saved curve onto the current band volumes.
+ *
+ * The band list is not frozen for all time — it was widened on 2026-12-09
+ * from 18 points topping out at 200 ml to 16 reaching 800, because parts here
+ * go past 300 ml. A curve saved against the old volumes must not be stranded
+ * or silently dropped, so it is read at the new volumes instead: the shape the
+ * owner drew is preserved, because that is exactly what the interpolation
+ * between their points already meant.
+ *
+ * Prices move only where the old list had a point the new one does not, and
+ * then only by the difference between the drawn curve and its reading at the
+ * nearest new volumes — far smaller than the rounding step.
+ */
+function migrateBands(tune) {
+  if (!tune || !Array.isArray(tune.bands) || tune.bands.length === 0) return tune;
+  const sameShape = tune.bands.length === TUNE_BAND_ML.length
+    && tune.bands.every((b, i) => b.ml === TUNE_BAND_ML[i]);
+  if (sameShape) return tune;
+  return {
+    ...tune,
+    bands: TUNE_BAND_ML.map((ml) => ({ ml, pct: Math.round(tunePctAt(ml, tune.bands) * 10) / 10 })),
+  };
 }
 
 /** The material a part uses: the one named, else the method's first. */

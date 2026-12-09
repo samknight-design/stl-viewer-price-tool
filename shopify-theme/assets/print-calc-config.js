@@ -5,7 +5,7 @@
 // briefly unreachable — it is not the source of truth.
 // ============================================================
 
-import { applyFormula } from './print-calc-pricing-formula.js?v=317a9d0c13';
+import { applyFormula } from './print-calc-pricing-formula.js?v=2459b1a6f5';
 
 const CONFIG_KEY = 'stl_calc_config_v1';
 export const RELAY_BASE_URL = 'https://aqnpkvzycdjwbapfpvfl.supabase.co/functions/v1/shopify-relay';

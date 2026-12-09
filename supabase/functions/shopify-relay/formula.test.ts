@@ -272,17 +272,14 @@ Deno.test("tune: cutting small parts leaves big parts exactly where they were", 
 });
 
 Deno.test("tune: interpolates on the log midpoint between two bands", () => {
-  // Bands sit half an octave apart, so the midpoint between 1 and 4 is 2,
-  // not 2.5 — that is what the sliders look like on screen.
-  const bands = TUNE_BAND_ML.map((ml) => ({ ml, pct: ml <= 1 ? 0 : ml >= 4 ? 40 : 0 }));
-  // Only the 1 and 4 mL anchors matter here; clear the ones between.
-  const twoPoint = bands.map((b) => (b.ml > 1 && b.ml < 4 ? { ...b, pct: NaN } : b))
-    .filter((b) => !Number.isNaN(b.pct));
+  // Bands sit about a doubling apart, so the midpoint between 1 and 4 is 2,
+  // not 2.5 — that is what the sliders look like on screen. Deliberately not
+  // tied to TUNE_BAND_ML: this tests the interpolation, not the band choice.
+  const twoPoint = [{ ml: 1, pct: 0 }, { ml: 4, pct: 40 }];
   assertEquals(Math.round(tunePctAt(2, twoPoint)), 20);
   assertEquals(tunePctAt(1, twoPoint), 0);
   assertEquals(tunePctAt(4, twoPoint), 40);
 });
-
 Deno.test("tune: the end bands hold rather than extrapolating off the scale", () => {
   const bands = bandsBy((ml) => (ml <= 0.1 ? -20 : ml >= 200 ? 25 : 0));
   // A speck far below the first band, and a monster far above the last.
@@ -369,4 +366,48 @@ Deno.test("tune: the minimum price still wins over a cut", () => {
   // A boost is free to lift a part off the floor, though.
   const up = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands: bandsBy(() => 200) } } });
   assertEquals(formulaPartPrice(resinPart(1), up)!.price > FORMULA_DEFAULTS.resin.minPrice, true);
+});
+
+Deno.test("tune: resamples a curve saved against an older band list", () => {
+  // The real case: a curve was saved on 2026-12-08 against the 18 bands that
+  // topped out at 200 ml, then the list was widened to 16 reaching 800. The
+  // owner's shape must survive, not be dropped or stranded.
+  const oldBands = [
+    { ml: 0.1, pct: -60 }, { ml: 0.15, pct: -47 }, { ml: 0.25, pct: -38 },
+    { ml: 0.4, pct: -35 }, { ml: 0.6, pct: -28 }, { ml: 1, pct: -26 },
+    { ml: 1.5, pct: -20 }, { ml: 2.5, pct: -20 }, { ml: 4, pct: -21 },
+    { ml: 6, pct: -15 }, { ml: 10, pct: -15 }, { ml: 15, pct: -7 },
+    { ml: 25, pct: -3 }, { ml: 40, pct: -4 }, { ml: 60, pct: 2 },
+    { ml: 100, pct: 9 }, { ml: 150, pct: 16 }, { ml: 200, pct: 30 },
+  ];
+  const f = mergeFormula({ version: 2, resin: { tune: { enabled: true, bands: oldBands } } });
+
+  // Rebanded onto the current list, not left on the old one.
+  assertEquals(f.resin.tune.bands.length, TUNE_BAND_ML.length);
+  assertEquals(f.resin.tune.bands.map((b) => b.ml), [...TUNE_BAND_ML]);
+
+  // The shape is preserved: reading the remapped curve agrees with reading the
+  // original, closely everywhere and exactly where the two lists share a point.
+  for (const ml of [0.1, 0.4, 2.5, 25, 100]) {
+    assertEquals(
+      Math.round(tunePctAt(ml, f.resin.tune.bands)),
+      Math.round(tunePctAt(ml, oldBands)),
+      `${ml} ml is a shared band volume`,
+    );
+  }
+  for (const ml of [0.5, 1, 5, 10, 60, 150]) {
+    const drift = Math.abs(tunePctAt(ml, f.resin.tune.bands) - tunePctAt(ml, oldBands));
+    assertEquals(drift < 5, true, `${ml} ml drifted ${drift.toFixed(1)} points`);
+  }
+
+  // And it is idempotent — merging the migrated settings again changes nothing.
+  const again = mergeFormula({ version: 2, resin: { tune: f.resin.tune } });
+  assertEquals(again.resin.tune.bands, f.resin.tune.bands);
+});
+
+Deno.test("tune: the widened list reaches the sizes actually printed", () => {
+  // The owner prints past 300 ml; the old list stopped at 200.
+  assertEquals(TUNE_BAND_ML.includes(300), true);
+  assertEquals(Math.max(...TUNE_BAND_ML) >= 800, true);
+  assertEquals(Math.min(...TUNE_BAND_ML) <= 0.05, true);
 });

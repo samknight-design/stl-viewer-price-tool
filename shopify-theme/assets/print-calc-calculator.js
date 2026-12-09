@@ -4,11 +4,11 @@
 // unchanged assembly/primer add-ons.
 // ============================================================
 
-import { getMaterial } from './print-calc-config.js?v=57a76c22fd';
+import { getMaterial } from './print-calc-config.js?v=fbeb21c5ce';
 import {
   formulaPartPrice, quantityLineTotal, labourFee, discountEligible,
   multiPartDiscount as multiPartDiscount_,
-} from './print-calc-pricing-formula.js?v=317a9d0c13';
+} from './print-calc-pricing-formula.js?v=2459b1a6f5';
 
 // ---- Build plate fit check --------------------------------------------
 
